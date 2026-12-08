@@ -13,7 +13,8 @@ let user = null,
   page = 1,
   view = '',
   generation = 0,
-  editorAction;
+  editorAction,
+  uploadLimitBytes = 5 * 1024 * 1024;
 const names = {
   dashboard: 'Overview',
   notices: 'Noticeboard',
@@ -136,6 +137,7 @@ $('#logout').onclick = async () => {
     await api('/auth/logout', { method: 'POST' });
     user = null;
     const r = await api('/session');
+    uploadLimitBytes = r.uploadLimitBytes ?? uploadLimitBytes;
     csrf = r.csrf;
     showAuth();
   } catch (e) {
@@ -304,7 +306,7 @@ async function listing() {
   return `<div class="section-head"><div><h1 class="page-title">${names[view]}</h1><p class="text-secondary mb-0">${{ notices: 'The latest updates from across your college.', events: 'Find your people. Try something new.', assignments: 'Your learning, one milestone at a time.', complaints: 'A clear path from a request to a resolution.', submissions: 'Submitted work and downloadable documents.', registrations: 'The experiences you have signed up for.', users: 'Manage your college community.' }[view]}</p></div>${create}</div>${cards ? `<div class="row g-3">${cards}</div>` : '<div class="empty">Nothing here yet. New updates will appear here.</div>'}${pager(data)}`;
 }
 function profile() {
-  return `<h1 class="page-title">Your corner of campus.</h1><p class="page-subtitle">Keep your details up to date.</p><div class="panel profile-form"><form id="profileForm"><div class="mb-3"><label class="form-label" for="profileName">Full name</label><input class="form-control" id="profileName" name="name" value="${esc(user.name)}" required minlength="2" maxlength="80"></div><div class="mb-3"><label class="form-label" for="profileBranch">Department / branch</label><input class="form-control" id="profileBranch" name="branch" value="${esc(user.branch)}" maxlength="80"></div><p class="text-secondary">${esc(user.email)} · ${esc(user.role)}</p><button class="btn btn-primary">Save profile</button></form>${user.role === 'student' ? '<hr><h2 class="fs-5">Your resume</h2><p class="text-secondary">PDF only, up to 5 MB. Accessible only through your signed-in account.</p><label class="form-label" for="resume">Upload resume</label><input class="form-control mb-3" id="resume" type="file" accept="application/pdf,.pdf"><a href="/api/me/resume" class="btn btn-outline-success">Download current resume</a>' : ''}</div>`;
+  return `<h1 class="page-title">Your corner of campus.</h1><p class="page-subtitle">Keep your details up to date.</p><div class="panel profile-form"><form id="profileForm"><div class="mb-3"><label class="form-label" for="profileName">Full name</label><input class="form-control" id="profileName" name="name" value="${esc(user.name)}" required minlength="2" maxlength="80"></div><div class="mb-3"><label class="form-label" for="profileBranch">Department / branch</label><input class="form-control" id="profileBranch" name="branch" value="${esc(user.branch)}" maxlength="80"></div><p class="text-secondary">${esc(user.email)} · ${esc(user.role)}</p><button class="btn btn-primary">Save profile</button></form>${user.role === 'student' ? '<hr><h2 class="fs-5">Your resume</h2><p class="text-secondary">PDF only, up to ' + (uploadLimitBytes / (1024 * 1024)) + ' MB. Accessible only through your signed-in account.</p><label class="form-label" for="resume">Upload resume</label><input class="form-control mb-3" id="resume" type="file" accept="application/pdf,.pdf"><a href="/api/me/resume" class="btn btn-outline-success">Download current resume</a>' : ''}</div>`;
 }
 function field(name, label, type = 'text', extra = '') {
   return `<div class="mb-3"><label class="form-label" for="field-${name}">${label}</label>${type === 'textarea' ? `<textarea class="form-control" id="field-${name}" name="${name}" required minlength="10" maxlength="5000" rows="4"></textarea>` : `<input class="form-control" id="field-${name}" name="${name}" type="${type}" required ${extra}>`}</div>`;
@@ -392,7 +394,8 @@ $('#editorForm').onsubmit = async (e) => {
 };
 async function upload(file, url) {
   if (!file) return;
-  if (file.size > 5 * 1024 * 1024) throw Error('File must be 5 MB or smaller.');
+  if (file.size > uploadLimitBytes)
+    throw Error('File must be ' + (uploadLimitBytes / (1024 * 1024)) + ' MB or smaller.');
   const data = new FormData();
   data.append('file', file);
   await api(url, { method: 'POST', body: data });
@@ -485,6 +488,7 @@ function bind() {
 (async () => {
   try {
     const r = await api('/session');
+    uploadLimitBytes = r.uploadLimitBytes ?? uploadLimitBytes;
     user = r.user;
     csrf = r.csrf;
     user ? showApp() : showAuth();

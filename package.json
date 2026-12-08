@@ -12,7 +12,7 @@
     "dev": "node --watch src/server.js",
     "seed": "node src/seed.js",
     "test": "node --test --test-concurrency=1 test/*.test.js",
-    "check": "node --check src/app.js && node --check public/app.js",
+    "check": "node --check index.js && node --check src/app.js && node --check public/app.js",
     "postinstall": "node scripts/vendor.js"
   },
   "dependencies": {

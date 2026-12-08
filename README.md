@@ -118,6 +118,14 @@ Caddy obtains TLS certificates when DNS/network conditions are met. Production c
 
 This ZIP supplies deployment configuration; it does not provision a live host, DNS or certificates. Docker deployment needs validation on your server. PDF checks are extension/MIME/size/signature checks, not malware scanning or complete PDF parsing. Add scanning, monitoring, email verification, password recovery, audit history and backup policies before real institutional use. Health endpoint `/health` reports process liveness, not database readiness.
 
+## Vercel deployment
+
+Import the repository using Vercel's Express preset. Set MONGODB_URI to a dedicated hosted MongoDB deployment and set a new SESSION_SECRET of at least 32 characters. The root Express entry point uses MongoDB-backed sessions and private PDF storage. Use separate MongoDB data and session secrets for Preview and Production.
+
+The Vercel entry point accepts PDFs up to 4 MB, leaving room for the multipart request under the platform's request limit. Files remain downloadable only through the authorized application routes. Local and Docker installs use the upload directory by default. Set UPLOAD_STORAGE=mongodb to use the database for new uploads. Existing disk-backed attachments still require their original upload directory.
+
+Seed test accounts only in a dedicated test environment. Run the existing seed command separately with the administrator configuration for the database you are initializing.
+
 ## Git and source layout
 
 `src/app.js`: API, middleware and authorization. `src/models.js`: schema/indexes. `src/seed.js`: account/content setup. `public/`: responsive frontend. `test/`: integration suite. `deploy/`: HTTPS proxy. `.github/workflows/ci.yml`: automated checks.

@@ -20,8 +20,8 @@ import {
 let mongo, app, uploadDir, student, other, faculty, admin, studentId, facultyId;
 const password = 'Test-Passphrase-2026!';
 const pdf = Buffer.from('%PDF-1.4\n1 0 obj<</Type/Catalog>>endobj\n%%EOF');
-async function login(email) {
-  const agent = request.agent(app);
+async function login(email, targetApp = app) {
+  const agent = request.agent(targetApp);
   const session = await agent.get('/api/session');
   const auth = await agent
     .post('/api/auth/login')
@@ -312,4 +312,39 @@ test('admin account creation is protected and sensitive hashes are excluded', as
   assert.equal(r.body.password, undefined);
   const list = await admin.agent.get('/api/users');
   assert(list.body.items.every((u) => !u.password));
+});
+
+test('MongoDB PDF storage survives a fresh app and restricts resume downloads', async () => {
+  const options = {
+    secret: 'test-only-secret-with-more-than-32-characters',
+    sessionStore: new session.MemoryStore(),
+    uploadDir,
+    uploadStorage: 'mongodb',
+    maxUploadBytes: 4 * 1024 * 1024,
+    logging: false,
+  };
+  const writer = createApp(options);
+  assert.equal((await request(writer).get('/api/session')).body.uploadLimitBytes, 4 * 1024 * 1024);
+  const account = await login('other@test.edu', writer);
+  const upload = (bytes) => account.agent
+    .post('/api/me/resume')
+    .set('x-csrf-token', account.csrf)
+    .attach('file', bytes, { filename: 'test.pdf', contentType: 'application/pdf' });
+  assert.equal((await upload(Buffer.alloc(4 * 1024 * 1024 + 1))).status, 400);
+  assert.equal((await upload(pdf)).status, 200);
+  const first = await User.findById(account.id).select('+resume');
+  assert.match(first.resume, /^mongodb:/);
+
+  const reader = createApp(options);
+  const owner = await login('other@test.edu', reader);
+  const download = await owner.agent.get('/api/me/resume');
+  assert.equal(download.status, 200);
+  assert.match(download.headers['content-type'], /^application\/pdf/);
+  assert.equal(download.headers['cache-control'], 'private, no-store');
+  assert.equal(Number(download.headers['content-length']), pdf.length);
+  assert.equal((await request(reader).get('/api/me/resume')).status, 401);
+  assert.equal((await upload(pdf)).status, 200);
+  const oldFile = await mongoose.connection
+    .collection('private_pdf_uploads').findOne({ _id: first.resume });
+  assert.equal(oldFile, null);
 });
