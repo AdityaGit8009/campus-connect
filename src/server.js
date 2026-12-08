@@ -16,12 +16,21 @@ const app = createApp({
 const server = app.listen(Number(process.env.PORT || 3000), '0.0.0.0', () =>
   console.log('Campus Connect listening on port ' + (process.env.PORT || 3000)),
 );
-async function shutdown() {
-  server.close(async () => {
-    await mongoose.disconnect();
-    process.exit(0);
-  });
+let shuttingDown = false;
+function shutdown() {
+  if (shuttingDown) return;
+  shuttingDown = true;
   setTimeout(() => process.exit(1), 10000).unref();
+  server.close(async (closeError) => {
+    try {
+      await mongoose.disconnect();
+      if (closeError) throw closeError;
+      process.exit(0);
+    } catch (error) {
+      console.error('Campus Connect shutdown failed:', error);
+      process.exit(1);
+    }
+  });
 }
 process.on('SIGTERM', shutdown);
 process.on('SIGINT', shutdown);
