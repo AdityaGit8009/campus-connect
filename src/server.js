@@ -11,6 +11,7 @@ const app = createApp({
   secret: process.env.SESSION_SECRET,
   production: process.env.NODE_ENV === 'production',
   uploadDir: process.env.UPLOAD_DIR,
+  uploadStorage: process.env.UPLOAD_STORAGE,
   trustProxy: process.env.TRUST_PROXY === '1',
 });
 const server = app.listen(Number(process.env.PORT || 3000), '0.0.0.0', () =>

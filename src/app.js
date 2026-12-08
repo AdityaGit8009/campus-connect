@@ -5,6 +5,7 @@ import bcrypt from 'bcryptjs';
 import helmet from 'helmet';
 import { rateLimit } from 'express-rate-limit';
 import multer from 'multer';
+import mongoose from 'mongoose';
 import { z } from 'zod';
 import { randomBytes, randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
@@ -119,13 +120,18 @@ export function createApp({
   secret,
   production = false,
   uploadDir = './uploads',
+  uploadStorage = 'disk',
+  maxUploadBytes = 5 * 1024 * 1024,
   sessionStore,
   logging = true,
   trustProxy = false,
+  app = express(),
 } = {}) {
   if (!secret || secret.length < 32)
     throw new Error('SESSION_SECRET must contain at least 32 characters.');
-  const app = express();
+  if (!['disk', 'mongodb'].includes(uploadStorage))
+    throw new Error('UPLOAD_STORAGE must be disk or mongodb.');
+  const uploadLimitMb = maxUploadBytes / (1024 * 1024);
   if (trustProxy) app.set('trust proxy', 1);
   app.disable('x-powered-by');
   app.use(
@@ -193,6 +199,7 @@ export function createApp({
     res.json({
       user: req.user ? userView(req.user) : null,
       csrf: req.session.csrf,
+      uploadLimitBytes: maxUploadBytes,
     }),
   );
   async function establish(req, user) {
@@ -364,7 +371,7 @@ export function createApp({
   });
   const upload = multer({
     storage: multer.memoryStorage(),
-    limits: { fileSize: 5 * 1024 * 1024, files: 1, fields: 2 },
+    limits: { fileSize: maxUploadBytes, files: 1, fields: 2 },
     fileFilter: (req, file, cb) =>
       cb(
         null,
@@ -373,18 +380,40 @@ export function createApp({
       ),
   });
   const disk = path.resolve(uploadDir);
+  const files = mongoose.connection.collection('private_pdf_uploads');
+  const isMongoFile = (name) => name.startsWith('mongodb:');
   async function storePdf(file) {
     if (!file || file.buffer.subarray(0, 5).toString() !== '%PDF-')
-      throw fail(400, 'Upload a valid PDF file, maximum 5 MB.');
-    await fs.mkdir(disk, { recursive: true });
+      throw fail(400, 'Upload a valid PDF file, maximum ' + uploadLimitMb + ' MB.');
     const name = randomUUID() + '.pdf';
+    if (uploadStorage === 'mongodb') {
+      const key = 'mongodb:' + name;
+      await files.insertOne({ _id: key, contents: file.buffer });
+      return key;
+    }
+    await fs.mkdir(disk, { recursive: true });
     await fs.writeFile(path.join(disk, name), file.buffer, { flag: 'wx' });
     return name;
   }
-  const erase = async (name) => {
-    if (name)
-      await fs.unlink(path.join(disk, path.basename(name))).catch(() => {});
-  };
+  async function erase(name) {
+    if (!name) return;
+    const operation = isMongoFile(name)
+      ? files.deleteOne({ _id: name })
+      : fs.unlink(path.join(disk, path.basename(name)));
+    await operation.catch(() => {});
+  }
+  async function downloadPdf(res, name, filename) {
+    res.set('Cache-Control', 'private, no-store');
+    if (isMongoFile(name)) {
+      const file = await files.findOne({ _id: name }, { promoteBuffers: true });
+      if (!file) throw fail(404, 'File unavailable.');
+      return res.attachment(filename).type('application/pdf').send(file.contents);
+    }
+    res.download(path.join(disk, path.basename(name)), filename, (error) => {
+      if (error && !res.headersSent)
+        res.status(404).json({ error: 'File unavailable.' });
+    });
+  }
   app.post(
     '/api/me/resume',
     login,
@@ -392,30 +421,26 @@ export function createApp({
     upload.single('file'),
     async (req, res) => {
       const name = await storePdf(req.file);
-      const user = await User.findById(req.user._id).select('+resume');
-      const old = user.resume;
+      let previous;
       try {
-        user.resume = name;
-        await user.save();
+        previous = await User.findByIdAndUpdate(
+          req.user._id,
+          { $set: { resume: name } },
+          { returnDocument: 'before' },
+        ).select('+resume');
+        if (!previous) throw fail(404, 'Account unavailable.');
       } catch (e) {
         await erase(name);
         throw e;
       }
-      await erase(old);
+      await erase(previous.resume);
       res.json({ message: 'Resume uploaded.' });
     },
   );
   app.get('/api/me/resume', login, async (req, res) => {
     const user = await User.findById(req.user._id).select('+resume');
-    if (!user.resume) throw fail(404, 'No resume uploaded.');
-    res.download(
-      path.join(disk, path.basename(user.resume)),
-      'resume.pdf',
-      (e) => {
-        if (e && !res.headersSent)
-          res.status(404).json({ error: 'File unavailable.' });
-      },
-    );
+    if (!user?.resume) throw fail(404, 'No resume uploaded.');
+    await downloadPdf(res, user.resume, 'resume.pdf');
   });
   app.post(
     '/api/assignments/:id/submit',
@@ -467,14 +492,7 @@ export function createApp({
       )
     )
       throw fail(403, 'This file is private.');
-    res.download(
-      path.join(disk, path.basename(s.file)),
-      'submission.pdf',
-      (e) => {
-        if (e && !res.headersSent)
-          res.status(404).json({ error: 'File unavailable.' });
-      },
-    );
+    await downloadPdf(res, s.file, 'submission.pdf');
   });
   app.get('/api/users', login, roles('admin'), (req, res) =>
     list(req, res, User),
@@ -515,7 +533,7 @@ export function createApp({
       status = 400;
       message =
         error.code === 'LIMIT_FILE_SIZE'
-          ? 'File must be 5 MB or smaller.'
+          ? 'File must be ' + uploadLimitMb + ' MB or smaller.'
           : 'Invalid upload.';
     }
     if (error.name === 'CastError') {
